@@ -9,7 +9,7 @@ strong and fast MEDIA viewer (not video, mostly)
 - **pan / move** - left drag
 - **fit / actual** - double-click
 - **prev / next** - mouse back / forward, left/right arrows, pgup / pgdn
-- **menu** - right-click: fit, actual size, prev/next, copy image, open location, properties, fullscreen, exit
+- **context menu** - right-click
 - **fit** - space
 - **actual size** - 1
 - **fullscreen** - f / f11
