@@ -1,0 +1,404 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod files;
+mod icon;
+mod image;
+mod render;
+mod settings;
+mod shell;
+mod view;
+mod video;
+mod win;
+
+use std::time::Instant;
+
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT, ScreenToClient};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::UI::Shell::DragAcceptFiles;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+use app::{App, MouseButton, WM_APP_LOADED};
+
+static mut START_TIME: Option<Instant> = None;
+static mut FIRST_PAINT_LOGGED: bool = false;
+static mut BENCHMARK: bool = false;
+
+fn app_ptr(hwnd: HWND) -> *mut App {
+    unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut App }
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let ptr = app_ptr(hwnd);
+
+    if ptr.is_null() {
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+
+    match msg {
+        WM_SIZE => {
+            let app = &mut *ptr;
+            let (w, h) = win::client_px(hwnd);
+            let _ = app.renderer.ensure(hwnd, w, h);
+            app.refit();
+            app.resize_video();
+            LRESULT(0)
+        }
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let _ = BeginPaint(hwnd, &mut ps);
+            let app = &mut *ptr;
+            app.paint();
+            let _ = EndPaint(hwnd, &ps);
+            log_first_paint();
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_APP_LOADED => {
+            let app = &mut *ptr;
+            app.poll_loaded();
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            let app = &mut *ptr;
+            if wp.0 == 1 {
+                app.tick_anim();
+            } else if wp.0 == 2 {
+                app.poll_video();
+            } else if wp.0 == app::TIMER_PROMPT {
+                app.prompt_defaults();
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wp.0 >> 16) as i16) as i32;
+            let app = &mut *ptr;
+            app.wheel(delta);
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let app = &mut *ptr;
+            app.mouse_down(MouseButton::Left);
+            LRESULT(0)
+        }
+        WM_LBUTTONDBLCLK => {
+            let app = &mut *ptr;
+            app.double_click();
+            LRESULT(0)
+        }
+        WM_LBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP | WM_CAPTURECHANGED => {
+            let xbutton = ((wp.0 >> 16) & 0xffff) as u16;
+            if msg == WM_MBUTTONUP {
+                let _ = DestroyWindow(hwnd);
+                return LRESULT(0);
+            }
+            let app = &mut *ptr;
+            if msg == WM_XBUTTONUP {
+                match xbutton {
+                    1 => app.mouse_down(MouseButton::X1),
+                    2 => app.mouse_down(MouseButton::X2),
+                    _ => {}
+                }
+            } else {
+                app.mouse_up();
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let app = &mut *ptr;
+            app.mouse_move();
+            LRESULT(0)
+        }
+        WM_CONTEXTMENU => {
+            let has_file = {
+                let app = &*ptr;
+                !app.want.is_empty()
+            };
+            let cmd = shell::popup_menu(hwnd, has_file);
+            if cmd != 0 {
+                let app = &mut *ptr;
+                app.run_command(cmd);
+            }
+            LRESULT(0)
+        }
+        WM_COMMAND => {
+            let id = (wp.0 & 0xffff) as usize;
+            let app = &mut *ptr;
+            app.run_command(id);
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            let app = &mut *ptr;
+            app.key_down(wp.0 as u16);
+            LRESULT(0)
+        }
+        WM_SYSKEYDOWN => {
+            if wp.0 as u16 == VK_ESCAPE.0 {
+                let app = &mut *ptr;
+                app.key_down(wp.0 as u16);
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
+        WM_NCHITTEST => {
+            let x = (lp.0 & 0xffff) as i16 as i32;
+            let y = ((lp.0 >> 16) & 0xffff) as i16 as i32;
+            let mut pt = POINT { x, y };
+            let _ = ScreenToClient(hwnd, &mut pt);
+            let app = &mut *ptr;
+            LRESULT(app.hit_test(pt.x, pt.y))
+        }
+        WM_DROPFILES => {
+            let hdrop = windows::Win32::UI::Shell::HDROP(lp.0 as *mut _);
+            let mut buf = [0u16; 1024];
+            let n = windows::Win32::UI::Shell::DragQueryFileW(hdrop, 0, Some(&mut buf));
+            if n > 0 {
+                let path = String::from_utf16_lossy(&buf[..n as usize]);
+                let app = &mut *ptr;
+                app.handle_drop(&path);
+            }
+            windows::Win32::UI::Shell::DragFinish(hdrop);
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            let app = &mut *ptr;
+            app.on_close();
+            let _ = DestroyWindow(hwnd);
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            let app = &mut *ptr;
+            app.renderer.drop_target();
+            app.refit();
+            app.invalidate();
+            LRESULT(0)
+        }
+        WM_GETMINMAXINFO => {
+            let mmi = lp.0 as *mut MINMAXINFO;
+            if !mmi.is_null() {
+                (*mmi).ptMinTrackSize.x = 240;
+                (*mmi).ptMinTrackSize.y = 160;
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+fn bench_log_path() -> Option<std::path::PathBuf> {
+    let temp = std::env::var_os("TEMP")?;
+    Some(std::path::PathBuf::from(temp).join("obo-bench.log"))
+}
+
+fn log_first_paint() {
+    unsafe {
+        if FIRST_PAINT_LOGGED {
+            return;
+        }
+        FIRST_PAINT_LOGGED = true;
+        let Some(start) = START_TIME else {
+            return;
+        };
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        if BENCHMARK {
+            eprintln!("first paint at {ms:.1} ms");
+            if let Some(path) = bench_log_path() {
+                let _ = std::fs::write(path, format!("first_paint_ms={ms:.1}\n"));
+            }
+        }
+    }
+}
+
+fn clamp_to_screen(rc: RECT) -> RECT {
+    unsafe {
+        let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        let w = (rc.right - rc.left).clamp(240, vw);
+        let h = (rc.bottom - rc.top).clamp(160, vh);
+        let mut x = rc.left;
+        let mut y = rc.top;
+        if x + w < vx || x > vx + vw - 80 {
+            x = vx + (vw - w) / 2;
+        }
+        if y + 40 > vy + vh || y < vy {
+            y = vy + (vh - h) / 2;
+        }
+        RECT {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        }
+    }
+}
+
+fn run(file: Option<String>) -> windows::core::Result<()> {
+    unsafe {
+        START_TIME = Some(Instant::now());
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        // mfplay (video) needs COM on the UI thread.
+        let _ = windows::Win32::System::Com::CoInitializeEx(
+            None,
+            windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+        );
+
+        let instance: HINSTANCE = GetModuleHandleW(None)?.into();
+        let cursor = LoadCursorW(None, IDC_ARROW)?;
+
+        let big_icon = icon::load(GetSystemMetrics(SM_CXICON));
+        let small_icon = icon::load(GetSystemMetrics(SM_CXSMICON));
+
+        let class = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
+            lpfnWndProc: Some(wndproc),
+            hInstance: instance,
+            lpszClassName: win::APP_CLASS,
+            hCursor: cursor,
+            hIcon: big_icon.unwrap_or_default(),
+            hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH(std::ptr::null_mut()),
+            ..Default::default()
+        };
+        RegisterClassW(&class);
+
+        let cfg = settings::load();
+        let rc = clamp_to_screen(RECT {
+            left: cfg.x,
+            top: cfg.y,
+            right: cfg.x + cfg.w,
+            bottom: cfg.y + cfg.h,
+        });
+
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            win::APP_CLASS,
+            win::APP_TITLE,
+            WS_POPUP | WS_THICKFRAME | WS_VISIBLE,
+            rc.left,
+            rc.top,
+            rc.right - rc.left,
+            rc.bottom - rc.top,
+            HWND::default(),
+            HMENU::default(),
+            instance,
+            None,
+        )?;
+
+        icon::apply(hwnd, big_icon, small_icon);
+
+        if cfg.maximized {
+            let _ = ShowWindow(hwnd, SW_MAXIMIZE);
+        }
+
+        let mut app = Box::new(App::new(hwnd, cfg));
+        let ptr = &mut *app as *mut App;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr as isize);
+
+        DragAcceptFiles(hwnd, true);
+
+        if let Some(f) = file {
+            app.open(&f);
+        }
+        app.invalidate();
+
+        // Re-point a stale registration at the installed copy: the exe was
+        // moved after being made the default, or the copy was deleted. One
+        // registry read; writes only when something is actually wrong.
+        if !BENCHMARK {
+            shell::ensure_registered();
+        }
+
+        // Offer to become the default viewer once, after the window is on screen.
+        if !app.prompted && !BENCHMARK {
+            SetTimer(hwnd, app::TIMER_PROMPT, 700, None);
+        }
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        std::mem::forget(app);
+    }
+    Ok(())
+}
+
+fn report(title: &str, text: &str) {
+    let t = win::wide(title);
+    let m = win::wide(text);
+    unsafe {
+        MessageBoxW(
+            HWND::default(),
+            PCWSTR(m.as_ptr()),
+            PCWSTR(t.as_ptr()),
+            MB_OK | MB_ICONINFORMATION,
+        );
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+
+    if args.iter().any(|a| a == "--install") {
+        match shell::install_associations() {
+            Ok(install) => {
+                let text = if install.kept_newer {
+                    format!(
+                        "Registered in \"Open with\" for images and videos (per-user, no admin \
+                         needed).\n\nA newer copy was already installed and was kept:\n{}",
+                        install.path.display()
+                    )
+                } else {
+                    format!(
+                        "Registered in \"Open with\" for images and videos (per-user, no admin \
+                         needed).\n\nInstalled copy:\n{}",
+                        install.path.display()
+                    )
+                };
+                report("Obo Photo Viewer", &text);
+            }
+            Err(e) => report("Obo Photo Viewer", &format!("Registration failed: {e}")),
+        }
+        return;
+    }
+    if args.iter().any(|a| a == "--uninstall") {
+        match shell::uninstall_associations() {
+            Ok(()) => report("Obo Photo Viewer", "Registration removed."),
+            Err(e) => report("Obo Photo Viewer", &format!("Uninstall failed: {e}")),
+        }
+        return;
+    }
+    if args.iter().any(|a| a == "--defaults") {
+        let advanced = shell::set_as_default();
+        report(
+            "Obo Photo Viewer",
+            if advanced {
+                "Obo Photo Viewer is registered. Windows will ask you to confirm the defaults."
+            } else {
+                "Obo Photo Viewer is registered. Windows' Default apps page is opening \u{2014} \
+                 set .jpg, .gif and .webm to Obo Photo Viewer there."
+            },
+        );
+        return;
+    }
+
+    unsafe {
+        BENCHMARK = args.iter().any(|a| a == "--benchmark");
+    }
+    let file = args.iter().find(|a| !a.starts_with("--")).cloned();
+
+    if let Err(e) = run(file) {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
+}
