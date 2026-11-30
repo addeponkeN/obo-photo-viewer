@@ -9,8 +9,11 @@ pub struct Settings {
     pub w: i32,
     pub h: i32,
     pub maximized: bool,
-    /// The one-time silent install (copy + "Open with" registration) has run.
+    /// The silent install (copy + "Open with" registration) has succeeded at
+    /// least once. It is retried on launch if the install is missing again.
     pub setup_done: bool,
+    /// The user removed it with `--uninstall`; never install again on launch.
+    pub opted_out: bool,
 }
 
 impl Default for Settings {
@@ -22,6 +25,7 @@ impl Default for Settings {
             h: 620,
             maximized: false,
             setup_done: false,
+            opted_out: false,
         }
     }
 }
@@ -59,7 +63,12 @@ pub fn load() -> Settings {
                 }
             }
             "w" => s.maximized = value.trim() == "1",
-            "p" => s.setup_done = value.trim() == "1",
+            // p: 0 = never set up, 1 = installed, 2 = removed by the user.
+            "p" => match value.trim() {
+                "1" => s.setup_done = true,
+                "2" => s.opted_out = true,
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -79,7 +88,13 @@ pub fn save(s: Settings) {
         s.w,
         s.h,
         if s.maximized { 1 } else { 0 },
-        if s.setup_done { 1 } else { 0 }
+        if s.opted_out {
+            2
+        } else if s.setup_done {
+            1
+        } else {
+            0
+        }
     );
     let _ = std::fs::write(path, text);
 }

@@ -479,6 +479,13 @@ fn registered_exe() -> Option<String> {
     (!exe.is_empty()).then_some(exe)
 }
 
+/// Is the registration still in place? Used to decide whether a launch has to
+/// re-create the install (the user may have deleted the copy, or cleaned the
+/// registry, while `p=1` still says "installed").
+pub fn registration_intact() -> bool {
+    installed_exe().is_some_and(|p| p.exists()) && registered_exe().is_some()
+}
+
 /// Re-point a stale registration. Runs on every launch: one registry read and,
 /// only when the registered path is neither us nor the installed copy, a
 /// rewrite. That covers "installed, then moved the exe" and "the copy was

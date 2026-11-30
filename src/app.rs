@@ -29,7 +29,6 @@ use crate::win;
 pub const WM_APP_LOADED: u32 = WM_APP + 1;
 const TIMER_ANIM: usize = 1;
 const TIMER_VIDEO: usize = 2;
-pub const TIMER_SETUP: usize = 3;
 
 const EDGE: i32 = 6;
 
@@ -151,6 +150,7 @@ pub struct App {
     drag_start_off: (f64, f64),
     painted: bool,
     pub setup_done: bool,
+    pub opted_out: bool,
 }
 
 impl App {
@@ -179,6 +179,7 @@ impl App {
             drag_start_off: (0.0, 0.0),
             painted: false,
             setup_done: settings.setup_done,
+            opted_out: settings.opted_out,
         }
     }
 
@@ -797,22 +798,19 @@ impl App {
                 h: rc.bottom - rc.top,
                 maximized,
                 setup_done: self.setup_done,
+                opted_out: self.opted_out,
             });
         }
     }
 
-    /// One-time, silent install: copy the exe next to the settings and register
-    /// the "Open with" entries. No dialog, no admin. Runs from a timer after the
-    /// first paint so it never shows up in startup timing, and is a no-op on
-    /// every launch after the first (the `p` flag in `cache.opvs`).
+    /// Silent install of the copy and the "Open with" registration. Runs before
+    /// the message loop, so closing the window immediately still installs it.
+    /// Skipped when the user removed it with `--uninstall` (marker `p=2`) and
+    /// from a USB stick or share, where it stays a portable viewer.
     pub fn finish_setup(&mut self) {
-        unsafe {
-            let _ = KillTimer(self.hwnd, TIMER_SETUP);
-        }
-        if self.setup_done {
+        if self.opted_out || self.setup_done && crate::shell::registration_intact() {
             return;
         }
-        // From a USB stick or share, stay a portable viewer.
         if crate::shell::running_portable() {
             return;
         }

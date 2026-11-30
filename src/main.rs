@@ -71,8 +71,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 app.tick_anim();
             } else if wp.0 == 2 {
                 app.poll_video();
-            } else if wp.0 == app::TIMER_SETUP {
-                app.finish_setup();
             }
             LRESULT(0)
         }
@@ -311,17 +309,13 @@ fn run(file: Option<String>) -> windows::core::Result<()> {
         }
         app.invalidate();
 
-        // Re-point a stale registration at the installed copy: the exe was
-        // moved after being made the default, or the copy was deleted. One
-        // registry read; writes only when something is actually wrong.
+        // Re-point a stale registration at the installed copy, then create the
+        // install on a fresh profile. Done here rather than on a timer so a
+        // quick close cannot skip it; the first run pays for a ~400 KB copy,
+        // every later run is a registry read.
         if !BENCHMARK {
             shell::ensure_registered();
-        }
-
-        // First launch only: copy and register in the background, after the
-        // window is on screen. No prompt.
-        if !app.setup_done && !BENCHMARK {
-            SetTimer(hwnd, app::TIMER_SETUP, 700, None);
+            app.finish_setup();
         }
 
         let mut msg = MSG::default();
@@ -347,14 +341,17 @@ fn report(title: &str, text: &str) {
     }
 }
 
-/// Remember that the one-time install has run, so launching the exe again does
-/// not redo it (and `--uninstall` is not undone by the next launch).
-fn mark_setup_done() {
+/// Remember an explicit `--install` / `--defaults` / `--uninstall` in
+/// `cache.opvs`, so the next launch agrees with what the user just did.
+fn mark_setup(installed: bool) {
     let mut cfg = settings::load();
-    if !cfg.setup_done {
+    if installed {
         cfg.setup_done = true;
-        settings::save(cfg);
+        cfg.opted_out = false;
+    } else {
+        cfg.opted_out = true;
     }
+    settings::save(cfg);
 }
 
 fn main() {
@@ -377,7 +374,7 @@ fn main() {
                     )
                 };
                 report("Obo Photo Viewer", &text);
-                mark_setup_done();
+                mark_setup(true);
             }
             Err(e) => report("Obo Photo Viewer", &format!("Registration failed: {e}")),
         }
@@ -386,7 +383,7 @@ fn main() {
     if args.iter().any(|a| a == "--uninstall") {
         let removed = shell::uninstall_associations();
         // Never silently reinstall what was just removed.
-        mark_setup_done();
+        mark_setup(false);
         match removed {
             Ok(()) => report("Obo Photo Viewer", "Registration removed."),
             Err(e) => report("Obo Photo Viewer", &format!("Uninstall failed: {e}")),
@@ -395,6 +392,7 @@ fn main() {
     }
     if args.iter().any(|a| a == "--defaults") {
         let advanced = shell::set_as_default();
+        mark_setup(true);
         report(
             "Obo Photo Viewer",
             if advanced {
