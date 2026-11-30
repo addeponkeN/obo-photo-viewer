@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use windows::core::{GUID, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WPARAM, WIN32_ERROR};
 use windows::Win32::Storage::FileSystem::{
-    GetFileVersionInfoSizeW, GetFileVersionInfoW, MoveFileExW, VerQueryValueW,
+    GetDriveTypeW, GetFileVersionInfoSizeW, GetFileVersionInfoW, MoveFileExW, VerQueryValueW,
     MOVEFILE_DELAY_UNTIL_REBOOT, VS_FIXEDFILEINFO,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
@@ -246,6 +246,35 @@ pub fn installed_exe() -> Option<PathBuf> {
 fn same_path(a: &str, b: &str) -> bool {
     a.trim_end_matches(['\\', '/'])
         .eq_ignore_ascii_case(b.trim_end_matches(['\\', '/']))
+}
+
+/// True when the running exe sits on a removable or network drive. First-run
+/// auto-install is skipped there: someone opening the viewer from a USB stick
+/// or a share does not expect the host's profile and registry to be touched.
+/// `--install` still works explicitly.
+pub fn running_portable() -> bool {
+    /// DRIVE_FIXED from winbase.h; the windows crate exposes the call without
+    /// the drive-type constants.
+    const DRIVE_FIXED: u32 = 3;
+
+    let exe = exe_path();
+    let Some(root) = drive_root(&exe) else {
+        return true;
+    };
+    let wide = crate::win::wide(&root);
+    unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) != DRIVE_FIXED }
+}
+
+/// "X:\dir\app.exe" -> "X:\"; UNC paths have no local drive.
+fn drive_root(path: &str) -> Option<String> {
+    let bytes = path.as_bytes();
+    if path.starts_with("\\\\") || path.starts_with("//") {
+        return None;
+    }
+    if bytes.len() >= 3 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+        return Some(format!("{}:\\", bytes[0] as char));
+    }
+    None
 }
 
 // ------------------------------------------------------------ versions
@@ -710,7 +739,7 @@ pub fn uninstall_associations() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_command_exe, version_cmp};
+    use super::{drive_root, parse_command_exe, version_cmp};
 
     #[test]
     fn command_with_arg() {
@@ -739,6 +768,14 @@ mod tests {
     #[test]
     fn empty_command() {
         assert_eq!(parse_command_exe(""), "");
+    }
+
+    #[test]
+    fn drive_roots() {
+        assert_eq!(drive_root("X:\\dev\\OboPhotoViewer\\x.exe").as_deref(), Some("X:\\"));
+        assert_eq!(drive_root("c:/tmp/x.exe").as_deref(), Some("c:\\"));
+        assert_eq!(drive_root("\\\\server\\share\\x.exe"), None);
+        assert_eq!(drive_root("relative\\x.exe"), None);
     }
 
     #[test]

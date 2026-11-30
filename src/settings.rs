@@ -9,8 +9,8 @@ pub struct Settings {
     pub w: i32,
     pub h: i32,
     pub maximized: bool,
-    /// The one-time "become the default viewer?" offer has been shown.
-    pub prompted: bool,
+    /// The one-time silent install (copy + "Open with" registration) has run.
+    pub setup_done: bool,
 }
 
 impl Default for Settings {
@@ -21,7 +21,7 @@ impl Default for Settings {
             w: 900,
             h: 620,
             maximized: false,
-            prompted: false,
+            setup_done: false,
         }
     }
 }
@@ -59,7 +59,7 @@ pub fn load() -> Settings {
                 }
             }
             "w" => s.maximized = value.trim() == "1",
-            "p" => s.prompted = value.trim() == "1",
+            "p" => s.setup_done = value.trim() == "1",
             _ => {}
         }
     }
@@ -79,7 +79,7 @@ pub fn save(s: Settings) {
         s.w,
         s.h,
         if s.maximized { 1 } else { 0 },
-        if s.prompted { 1 } else { 0 }
+        if s.setup_done { 1 } else { 0 }
     );
     let _ = std::fs::write(path, text);
 }

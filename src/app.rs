@@ -29,7 +29,7 @@ use crate::win;
 pub const WM_APP_LOADED: u32 = WM_APP + 1;
 const TIMER_ANIM: usize = 1;
 const TIMER_VIDEO: usize = 2;
-pub const TIMER_PROMPT: usize = 3;
+pub const TIMER_SETUP: usize = 3;
 
 const EDGE: i32 = 6;
 
@@ -150,7 +150,7 @@ pub struct App {
     drag_start_cursor: (f64, f64),
     drag_start_off: (f64, f64),
     painted: bool,
-    pub prompted: bool,
+    pub setup_done: bool,
 }
 
 impl App {
@@ -178,7 +178,7 @@ impl App {
             drag_start_cursor: (0.0, 0.0),
             drag_start_off: (0.0, 0.0),
             painted: false,
-            prompted: settings.prompted,
+            setup_done: settings.setup_done,
         }
     }
 
@@ -796,36 +796,30 @@ impl App {
                 w: rc.right - rc.left,
                 h: rc.bottom - rc.top,
                 maximized,
-                prompted: self.prompted,
+                setup_done: self.setup_done,
             });
         }
     }
 
-    /// One-time offer to become the default viewer. Windows still asks the user
-    /// to confirm; this just takes them to the right place.
-    pub fn prompt_defaults(&mut self) {
+    /// One-time, silent install: copy the exe next to the settings and register
+    /// the "Open with" entries. No dialog, no admin. Runs from a timer after the
+    /// first paint so it never shows up in startup timing, and is a no-op on
+    /// every launch after the first (the `p` flag in `cache.opvs`).
+    pub fn finish_setup(&mut self) {
         unsafe {
-            let _ = KillTimer(self.hwnd, TIMER_PROMPT);
+            let _ = KillTimer(self.hwnd, TIMER_SETUP);
         }
-        let title = win::wide("Obo Photo Viewer");
-        let text = win::wide(
-            "Make Obo Photo Viewer your default viewer for images, GIFs and video?\n\n\
-             Windows will ask you to confirm this yourself \u{2014} it does not allow apps to \
-             take over file types silently.",
-        );
-        let answer = unsafe {
-            MessageBoxW(
-                self.hwnd,
-                PCWSTR(text.as_ptr()),
-                PCWSTR(title.as_ptr()),
-                MB_YESNO | MB_ICONQUESTION,
-            )
-        };
-        if answer == IDYES {
-            crate::shell::set_as_default();
+        if self.setup_done {
+            return;
         }
-        self.prompted = true;
-        self.on_close();
+        // From a USB stick or share, stay a portable viewer.
+        if crate::shell::running_portable() {
+            return;
+        }
+        if crate::shell::install_associations().is_ok() {
+            // Persisted by the normal save on close, like the window geometry.
+            self.setup_done = true;
+        }
     }
 
     pub fn handle_drop(&mut self, path: &str) {

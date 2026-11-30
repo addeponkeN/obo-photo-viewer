@@ -71,8 +71,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 app.tick_anim();
             } else if wp.0 == 2 {
                 app.poll_video();
-            } else if wp.0 == app::TIMER_PROMPT {
-                app.prompt_defaults();
+            } else if wp.0 == app::TIMER_SETUP {
+                app.finish_setup();
             }
             LRESULT(0)
         }
@@ -318,9 +318,10 @@ fn run(file: Option<String>) -> windows::core::Result<()> {
             shell::ensure_registered();
         }
 
-        // Offer to become the default viewer once, after the window is on screen.
-        if !app.prompted && !BENCHMARK {
-            SetTimer(hwnd, app::TIMER_PROMPT, 700, None);
+        // First launch only: copy and register in the background, after the
+        // window is on screen. No prompt.
+        if !app.setup_done && !BENCHMARK {
+            SetTimer(hwnd, app::TIMER_SETUP, 700, None);
         }
 
         let mut msg = MSG::default();
@@ -346,6 +347,16 @@ fn report(title: &str, text: &str) {
     }
 }
 
+/// Remember that the one-time install has run, so launching the exe again does
+/// not redo it (and `--uninstall` is not undone by the next launch).
+fn mark_setup_done() {
+    let mut cfg = settings::load();
+    if !cfg.setup_done {
+        cfg.setup_done = true;
+        settings::save(cfg);
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
@@ -366,13 +377,17 @@ fn main() {
                     )
                 };
                 report("Obo Photo Viewer", &text);
+                mark_setup_done();
             }
             Err(e) => report("Obo Photo Viewer", &format!("Registration failed: {e}")),
         }
         return;
     }
     if args.iter().any(|a| a == "--uninstall") {
-        match shell::uninstall_associations() {
+        let removed = shell::uninstall_associations();
+        // Never silently reinstall what was just removed.
+        mark_setup_done();
+        match removed {
             Ok(()) => report("Obo Photo Viewer", "Registration removed."),
             Err(e) => report("Obo Photo Viewer", &format!("Uninstall failed: {e}")),
         }
