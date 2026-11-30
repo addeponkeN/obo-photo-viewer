@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Settings {
     pub x: i32,
     pub y: i32,
@@ -14,6 +14,9 @@ pub struct Settings {
     pub setup_done: bool,
     /// The user removed it with `--uninstall`; never install again on launch.
     pub opted_out: bool,
+    /// Version of the viewer that ran last, empty on a fresh profile. Used to
+    /// announce an update once the first time a newer build starts.
+    pub seen_version: String,
 }
 
 impl Default for Settings {
@@ -26,6 +29,7 @@ impl Default for Settings {
             maximized: false,
             setup_done: false,
             opted_out: false,
+            seen_version: String::new(),
         }
     }
 }
@@ -63,6 +67,8 @@ pub fn load() -> Settings {
                 }
             }
             "w" => s.maximized = value.trim() == "1",
+            // v: version string of the build that ran last.
+            "v" => s.seen_version = value.trim().to_string(),
             // p: 0 = never set up, 1 = installed, 2 = removed by the user.
             "p" => match value.trim() {
                 "1" => s.setup_done = true,
@@ -82,7 +88,7 @@ pub fn save(s: Settings) {
         return;
     };
     let text = format!(
-        "t={},{},{},{}\nw={}\np={}\n",
+        "t={},{},{},{}\nw={}\np={}\nv={}\n",
         s.x,
         s.y,
         s.w,
@@ -94,7 +100,8 @@ pub fn save(s: Settings) {
             1
         } else {
             0
-        }
+        },
+        s.seen_version
     );
     let _ = std::fs::write(path, text);
 }

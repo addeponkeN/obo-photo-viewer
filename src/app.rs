@@ -31,6 +31,11 @@ const TIMER_ANIM: usize = 1;
 const TIMER_VIDEO: usize = 2;
 
 const EDGE: i32 = 6;
+/// Height of the invisible title strip at the top of the window, in DIPs.
+const TITLE: f64 = 40.0;
+/// Dim grey used for the update note in the empty window.
+const NOTICE: windows::Win32::Foundation::COLORREF =
+    windows::Win32::Foundation::COLORREF(0x00A0_A0A0);
 
 // ---------------------------------------------------------------- loader
 
@@ -144,6 +149,8 @@ pub struct App {
     pub anim: Option<Animation>,
     pub video: Option<VideoPlayer>,
     pub fullscreen: bool,
+    /// Shown in the empty window on the first start after an update.
+    pub notice: Option<String>,
     restore: Option<(i32, i32, i32, i32)>,
     dragging: bool,
     drag_start_cursor: (f64, f64),
@@ -173,6 +180,7 @@ impl App {
             anim: None,
             video: None,
             fullscreen: false,
+            notice: None,
             restore: None,
             dragging: false,
             drag_start_cursor: (0.0, 0.0),
@@ -485,6 +493,11 @@ impl App {
             self.renderer.drop_target();
             self.invalidate();
         }
+        if self.dec.is_none() && self.want.is_empty() {
+            if let Some(note) = &self.notice {
+                draw_text(self.hwnd, note, NOTICE);
+            }
+        }
         self.painted = true;
     }
 
@@ -750,6 +763,14 @@ impl App {
         let top = y < EDGE;
         let bottom = y >= h - EDGE;
 
+        // The top strip is a title bar: dragging it always moves the window,
+        // even when a zoomed image would otherwise pan. Left and right edges
+        // keep their resize handles all the way up.
+        let title = (TITLE * unsafe { win::dpi_scale(self.hwnd) }).round() as i32;
+        if y < title && !left && !right {
+            return HTCAPTION as isize;
+        }
+
         let ht = if left && top {
             HTTOPLEFT
         } else if right && top {
@@ -762,8 +783,6 @@ impl App {
             HTLEFT
         } else if right {
             HTRIGHT
-        } else if top {
-            HTTOP
         } else if bottom {
             HTBOTTOM
         } else {
@@ -791,15 +810,17 @@ impl App {
             } else {
                 win::window_rect(self.hwnd)
             };
-            settings::save(Settings {
-                x: rc.left,
-                y: rc.top,
-                w: rc.right - rc.left,
-                h: rc.bottom - rc.top,
-                maximized,
-                setup_done: self.setup_done,
-                opted_out: self.opted_out,
-            });
+            // Start from what is on disk so fields this window does not own
+            // (the version seen last) survive the write.
+            let mut cfg = settings::load();
+            cfg.x = rc.left;
+            cfg.y = rc.top;
+            cfg.w = rc.right - rc.left;
+            cfg.h = rc.bottom - rc.top;
+            cfg.maximized = maximized;
+            cfg.setup_done = self.setup_done;
+            cfg.opted_out = self.opted_out;
+            settings::save(cfg);
         }
     }
 
@@ -876,10 +897,7 @@ pub enum MouseButton {
 /// Paint a centred text message with GDI (used for load errors).
 fn draw_message(hwnd: HWND, text: &str) {
     use windows::Win32::Foundation::COLORREF;
-    use windows::Win32::Graphics::Gdi::{
-        CreateSolidBrush, DeleteObject, DrawTextW, FillRect, GetDC, ReleaseDC, SetBkMode,
-        SetTextColor, DT_CENTER, DT_WORDBREAK, TRANSPARENT,
-    };
+    use windows::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect, GetDC, ReleaseDC};
 
     unsafe {
         let hdc = GetDC(hwnd);
@@ -892,6 +910,24 @@ fn draw_message(hwnd: HWND, text: &str) {
         let bg = CreateSolidBrush(COLORREF(0x0014_1414));
         FillRect(hdc, &rc, bg);
         let _ = DeleteObject(bg);
+        ReleaseDC(hwnd, hdc);
+    }
+    draw_text(hwnd, text, COLORREF(0x00C8_C8C8));
+}
+
+/// Paint centred text over whatever is already in the client area.
+fn draw_text(hwnd: HWND, text: &str, color: windows::Win32::Foundation::COLORREF) {
+    use windows::Win32::Graphics::Gdi::{
+        DrawTextW, GetDC, ReleaseDC, SetBkMode, SetTextColor, DT_CENTER, DT_WORDBREAK, TRANSPARENT,
+    };
+
+    unsafe {
+        let hdc = GetDC(hwnd);
+        if hdc.0.is_null() {
+            return;
+        }
+        let mut rc = RECT::default();
+        let _ = GetClientRect(hwnd, &mut rc);
 
         let mut text_rc = RECT {
             left: rc.left + 24,
@@ -899,15 +935,20 @@ fn draw_message(hwnd: HWND, text: &str) {
             right: rc.right - 24,
             bottom: rc.bottom - 24,
         };
-        let _ = SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, COLORREF(0x00C8_C8C8));
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, color);
         let mut buf = crate::win::wide(text);
         let len = buf.len().saturating_sub(1);
         let format = DT_CENTER | DT_WORDBREAK;
 
         // Measure first: DT_VCENTER does nothing for wrapped text.
         let mut measure = text_rc;
-        DrawTextW(hdc, &mut buf[..len], &mut measure, format | windows::Win32::Graphics::Gdi::DT_CALCRECT);
+        DrawTextW(
+            hdc,
+            &mut buf[..len],
+            &mut measure,
+            format | windows::Win32::Graphics::Gdi::DT_CALCRECT,
+        );
         let height = measure.bottom - measure.top;
         let centre = (text_rc.top + text_rc.bottom) / 2;
         text_rc.top = centre - height / 2;

@@ -15,7 +15,10 @@ use std::time::Instant;
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT, ScreenToClient};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, EndPaint, GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    PAINTSTRUCT, ScreenToClient,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -35,6 +38,15 @@ fn app_ptr(hwnd: HWND) -> *mut App {
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // WS_POPUP | WS_THICKFRAME would otherwise reserve a non-client frame that
+    // Windows fills with a ~7 px opaque strip along the top of the window. Give
+    // the whole window to the client area and let the hit-test keep the edges
+    // resizable. Answered before the app pointer exists: window creation asks
+    // for it too.
+    if msg == WM_NCCALCSIZE {
+        return LRESULT(0);
+    }
+
     let ptr = app_ptr(hwnd);
 
     if ptr.is_null() {
@@ -185,6 +197,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if !mmi.is_null() {
                 (*mmi).ptMinTrackSize.x = 240;
                 (*mmi).ptMinTrackSize.y = 160;
+                // A maximized popup would cover the whole monitor; keep the
+                // client (now the whole window) inside the work area.
+                let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(mon, &mut mi).as_bool() {
+                    let (work, screen) = (mi.rcWork, mi.rcMonitor);
+                    (*mmi).ptMaxPosition.x = work.left - screen.left;
+                    (*mmi).ptMaxPosition.y = work.top - screen.top;
+                    (*mmi).ptMaxSize.x = work.right - work.left;
+                    (*mmi).ptMaxSize.y = work.bottom - work.top;
+                }
             }
             LRESULT(0)
         }
@@ -241,6 +267,20 @@ fn clamp_to_screen(rc: RECT) -> RECT {
     }
 }
 
+/// Remember the running version and, on the first start of a different build,
+/// return the note to show in the empty window. An empty record (fresh profile,
+/// or a build from before versions were tracked) counts as an update too, so
+/// the very first start of this build still announces it.
+fn take_update_notice(cfg: &mut settings::Settings) -> Option<String> {
+    let current = shell::running_version();
+    if cfg.seen_version == current {
+        return None;
+    }
+    cfg.seen_version = current.to_string();
+    settings::save(cfg.clone());
+    Some(format!("Updated to {current}"))
+}
+
 fn run(file: Option<String>) -> windows::core::Result<()> {
     unsafe {
         START_TIME = Some(Instant::now());
@@ -269,7 +309,8 @@ fn run(file: Option<String>) -> windows::core::Result<()> {
         };
         RegisterClassW(&class);
 
-        let cfg = settings::load();
+        let mut cfg = settings::load();
+        let notice = take_update_notice(&mut cfg);
         let rc = clamp_to_screen(RECT {
             left: cfg.x,
             top: cfg.y,
@@ -299,6 +340,7 @@ fn run(file: Option<String>) -> windows::core::Result<()> {
         }
 
         let mut app = Box::new(App::new(hwnd, cfg));
+        app.notice = notice;
         let ptr = &mut *app as *mut App;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr as isize);
 

@@ -136,7 +136,8 @@ impl Renderer {
         self.bmp.is_some()
     }
 
-    /// Draw the current bitmap with the given view transform.
+    /// Clear to the background colour, then draw the current bitmap (if any)
+    /// with the given view transform.
     ///
     /// `rot` is in degrees (multiples of 90), `img` is the bitmap pixel size,
     /// `view` holds DIPs-per-pixel scale and the centre offset.
@@ -153,25 +154,6 @@ impl Renderer {
         let Some(rt) = &self.rt else {
             return Ok(());
         };
-        let Some(bmp) = &self.bmp else {
-            return Ok(());
-        };
-
-        let (iw, ih) = (self.bmp_w as f64, self.bmp_h as f64);
-        let theta = (rot % 360) as f64 * std::f64::consts::PI / 180.0;
-        let (sn, c) = theta.sin_cos();
-        let ps = scale;
-        let tx = vw / 2.0 + ox;
-        let ty = vh / 2.0 + oy;
-
-        let m = Matrix3x2 {
-            M11: (c * ps) as f32,
-            M12: (sn * ps) as f32,
-            M21: (-sn * ps) as f32,
-            M22: (c * ps) as f32,
-            M31: (tx - ps * (c * iw / 2.0 - sn * ih / 2.0)) as f32,
-            M32: (ty - ps * (sn * iw / 2.0 + c * ih / 2.0)) as f32,
-        };
 
         let interp = match quality {
             Quality::Smooth => D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
@@ -179,11 +161,31 @@ impl Renderer {
         };
 
         unsafe {
+            // Paint the background even with nothing loaded yet, otherwise the
+            // window stays unpainted and shows the desktop through it.
             rt.BeginDraw();
             rt.Clear(Some(&BG));
-            rt.SetTransform(&m);
-            rt.DrawBitmap(bmp, None, 1.0, interp, None);
-            rt.SetTransform(&Matrix3x2::identity());
+            if let Some(bmp) = &self.bmp {
+                let (iw, ih) = (self.bmp_w as f64, self.bmp_h as f64);
+                let theta = (rot % 360) as f64 * std::f64::consts::PI / 180.0;
+                let (sn, c) = theta.sin_cos();
+                let ps = scale;
+                let tx = vw / 2.0 + ox;
+                let ty = vh / 2.0 + oy;
+
+                let m = Matrix3x2 {
+                    M11: (c * ps) as f32,
+                    M12: (sn * ps) as f32,
+                    M21: (-sn * ps) as f32,
+                    M22: (c * ps) as f32,
+                    M31: (tx - ps * (c * iw / 2.0 - sn * ih / 2.0)) as f32,
+                    M32: (ty - ps * (sn * iw / 2.0 + c * ih / 2.0)) as f32,
+                };
+
+                rt.SetTransform(&m);
+                rt.DrawBitmap(bmp, None, 1.0, interp, None);
+                rt.SetTransform(&Matrix3x2::identity());
+            }
             rt.EndDraw(None, None)
         }
     }
