@@ -4,7 +4,7 @@ strong and fast MEDIA viewer (not video, mostly)
 
 ## Install
 
-Download **OboPhotoViewer.exe** from [releases](https://github.com/addeponkeN/obo-photo-viewer/releases), launch it, done. It registers itself in "Open with" for images and videos (per-user, no admin) and keeps the copy it runs from at:
+grab **OboPhotoViewer.exe** from [releases](https://github.com/addeponkeN/obo-photo-viewer/releases) and run it. no admin, no installer - it registers itself in "open with" for images and videos and keeps a copy at
 
 `%APPDATA%\obo\obo-photo-viewer\OboPhotoViewer.exe`
 
