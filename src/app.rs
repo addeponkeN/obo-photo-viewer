@@ -721,7 +721,15 @@ impl App {
                     SetWindowLongPtrW(
                         self.hwnd,
                         GWL_STYLE,
-                        (WS_POPUP.0 | WS_THICKFRAME.0 | WS_VISIBLE.0) as isize,
+                        // Keep the minimize/maximize/sysmenu bits: drag-to-edge
+                        // snapping needs them, and losing them here would leave
+                        // the window unsnappable after fullscreen.
+                        (WS_POPUP.0
+                            | WS_THICKFRAME.0
+                            | WS_MINIMIZEBOX.0
+                            | WS_MAXIMIZEBOX.0
+                            | WS_SYSMENU.0
+                            | WS_VISIBLE.0) as isize,
                     );
                     let _ = SetWindowPos(
                         self.hwnd,

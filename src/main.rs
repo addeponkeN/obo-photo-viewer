@@ -163,6 +163,24 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             LRESULT(0)
         }
+        WM_NCRBUTTONUP => {
+            // WS_SYSMENU is needed for snapping, and it makes the title strip
+            // answer right-clicks with the system menu. Keep the app's own
+            // context menu there, matching the right-click-anywhere behaviour.
+            let x = (lp.0 & 0xffff) as i16 as i32;
+            let y = ((lp.0 >> 16) & 0xffff) as i16 as i32;
+            let mut pt = POINT { x, y };
+            let _ = ScreenToClient(hwnd, &mut pt);
+            let app = &mut *ptr;
+            if app.hit_test(pt.x, pt.y) != HTCAPTION as isize {
+                return DefWindowProcW(hwnd, msg, wp, lp);
+            }
+            let cmd = shell::popup_menu(hwnd, !app.want.is_empty());
+            if cmd != 0 {
+                app.run_command(cmd);
+            }
+            LRESULT(0)
+        }
         WM_COMMAND => {
             let id = (wp.0 & 0xffff) as usize;
             let app = &mut *ptr;
@@ -348,7 +366,11 @@ fn run(file: Option<String>) -> windows::core::Result<()> {
             WINDOW_EX_STYLE(0),
             win::APP_CLASS,
             win::APP_TITLE,
-            WS_POPUP | WS_THICKFRAME | WS_VISIBLE,
+            // Drag-to-edge snapping needs WS_THICKFRAME, WS_MAXIMIZEBOX and
+            // WS_SYSMENU; drop any of them and Windows moves the window but
+            // never offers a snap zone. The frame they normally draw is
+            // removed by WM_NCCALCSIZE above.
+            WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_VISIBLE,
             rc.left,
             rc.top,
             rc.right - rc.left,

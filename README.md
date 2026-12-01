@@ -17,6 +17,7 @@ grab **OboPhotoViewer.exe** from [releases](https://github.com/addeponkeN/obo-ph
 - **context menu** - right-click
 - **fit** - space
 - **actual size** - 1
+- **snap** - drag to a screen edge, win + arrow
 - **fullscreen** - double-click, f / f11
 - **nearest-neighbour** - n
 - **rescan** - f5
