@@ -47,6 +47,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         return LRESULT(0);
     }
 
+    // Same frame, painted instead of sized: activation changes and non-client
+    // paint still run DefWindowProc's themed border routine, which draws a
+    // light strip along the top and left and a dark one along the bottom and
+    // right, straight over the image. It only shows once the window is
+    // repainted, so it appears when the window loses focus and goes away on
+    // the next client paint. There is no frame, so decline both.
+    if msg == WM_NCPAINT {
+        return LRESULT(0);
+    }
+    if msg == WM_NCACTIVATE {
+        return LRESULT(1);
+    }
+
     let ptr = app_ptr(hwnd);
 
     if ptr.is_null() {
@@ -99,8 +112,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_LBUTTONDBLCLK => {
             let app = &mut *ptr;
-            app.double_click();
+            app.toggle_fullscreen();
             LRESULT(0)
+        }
+        WM_NCLBUTTONDBLCLK => {
+            // The first click on an image that cannot pan turns into a caption
+            // drag (see App::mouse_down), so the second arrives as a
+            // non-client double-click and would maximize the window. Toggle
+            // fullscreen instead, same as a double-click on the image.
+            if (wp.0 & 0xffff) as isize == HTCAPTION as isize {
+                let app = &mut *ptr;
+                app.toggle_fullscreen();
+                LRESULT(0)
+            } else {
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
         }
         WM_LBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP | WM_CAPTURECHANGED => {
             let xbutton = ((wp.0 >> 16) & 0xffff) as u16;

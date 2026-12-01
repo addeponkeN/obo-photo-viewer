@@ -656,14 +656,6 @@ impl App {
         self.invalidate();
     }
 
-    pub fn double_click(&mut self) {
-        if self.fit {
-            self.actual_size();
-        } else {
-            self.reset_view();
-        }
-    }
-
     pub fn key_down(&mut self, vk: u16) {
         match vk {
             v if v == VK_LEFT.0 || v == VK_UP.0 || v == VK_PRIOR.0 => self.prev(),
